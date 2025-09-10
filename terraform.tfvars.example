@@ -1,0 +1,56 @@
+# This file contains the values for the input variables used in the Terraform configuration.
+
+# The GCP project ID where the BigQuery dataset will be created to store all billing exports.
+billing_project_id = "dummy-project-id"
+
+# The ID (name) of the BigQuery dataset to store the billing export data.
+billing_dataset_name = "dummy-dataset-name"
+
+# The geographic region for regional resources like Artifact Registry and Cloud Run.
+app_region = "dummy-region"
+
+# A list of IAM identities (e.g., `user:jane.doe@example.com`) to be granted admin access.
+# Note: This variable is defined but not currently used in the module configurations.
+admin = ["user:dummy-admin@example.com"]
+
+# The prefix for the GCS bucket name.
+gcs_prefix = "dummy-gcs-prefix"
+
+# The geographic location where the dataset will reside. Must be a supported multi-regional location like 'US' or 'EU'.
+dataset_location = "EU"
+
+# The name for the Cloud Run job.
+cloud_run_name = "dummy-cloud-run-job"
+
+# The name of the Docker image in Artifact Registry.
+image_name = "dummy-image-name"
+
+# The tag for the Docker image.
+image_tag = "dummy-image-tag"
+
+# The name for the Artifact Registry repository where Docker images will be stored.
+billing_artifactory_name = "dummy-artifactory-repo"
+
+# The name (the part before the '@') for the service account to be created.
+service_account_name = "billing-automation-sa"
+
+# The name for the Cloud Scheduler job.
+schedule_job_name = "daily-billing-export-trigger"
+
+# The geographic region where the Cloud Scheduler job will be created.
+schedule_job_region = "dummy-region"
+
+# The cron-style schedule for the Cloud Scheduler job (e.g., '10 0 * * *').
+# Default is "10 0 * * 1-5"
+# schedule = "10 0 * * *"
+
+# The IANA time zone name for the schedule (e.g., "America/New_York", "Europe/Berlin").
+# Default is "Europe/Berlin"
+# time_zone = "America/New_York"
+
+# A list of project-level IAM roles to grant to the service account.
+# These roles are necessary for the service account to perform its tasks.
+# Default is ["roles/bigquery.jobUser"]
+# iam_project_role_list = [
+#   "roles/bigquery.jobUser",
+# ]

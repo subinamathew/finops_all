@@ -1,0 +1,289 @@
+= GCP Billing Analysis Infrastructure
+:toc:
+:toc-placement: preamble
+:source-highlighter: highlight.js
+
+This Terraform project provisions the necessary Google Cloud resources to set up a comprehensive and automated billing analysis environment. The primary goal is to regularly fetch billing data from a BigQuery export, process it, and save the results to Google Cloud Storage (GCS) for further analysis.
+
+The core functionality includes:
+
+*   A BigQuery dataset to receive detailed billing exports from Google Cloud.
+*   A Google Cloud Storage (GCS) bucket for storing query results and other artifacts.
+*   A Docker Artifact Registry to host the containerized analysis script.
+*   A Cloud Run v2 Job that executes a Python script to query billing data.
+*   A Cloud Scheduler job that triggers the Cloud Run job on a recurring schedule.
+
+== Architecture Overview
+
+The following diagram illustrates the resources created by Terraform and the operational flow of the scheduled billing analysis.
+
+[mermaid]
+....
+graph TD
+    subgraph "Terraform Provisioning"
+        direction LR
+        T_Start(Start) --> T_SA(step0: Service Account);
+        T_SA --> T_BQ(step1: BigQuery Dataset);
+        T_SA --> T_GCS(step2: GCS);
+        T_SA --> T_GCR(step2a: Artifact Registry);
+        T_BQ --> T_CR(step3: Cloud Run Job);
+        T_GCR --> T_CR;
+        T_CR --> T_SCHED(step4: Cloud Scheduler);
+    end
+
+    subgraph "Manual Setup"
+        M_Export[User: Configure Billing Export] --> T_BQ;
+        M_Docker[User: Build & Push Docker Image] --> T_GCS;
+    end
+
+    subgraph "Scheduled Operation"
+        O_SCHED(Cloud Scheduler) -- Triggers on schedule --> O_CR(Cloud Run Job);
+        O_CR -- Executes Python script --> O_ACTION{Reads/Writes};
+        O_ACTION -- Reads from --> O_BQ(BigQuery);
+        O_ACTION -- Writes results to --> O_GCS(GCS Bucket);
+    end
+
+    T_SCHED -- Creates --> O_SCHED;
+    T_CR -- Creates --> O_CR;
+    T_BQ -- Creates --> O_BQ;
+    T_GCS -- Creates --> O_GCS;
+
+    style M_Export fill:#fff,stroke:#111,stroke-width:2px
+    style M_Docker fill:#fff,stroke:#111,stroke-width:2px
+....
+
+== IAM Permissions
+
+This project adheres to the principle of least privilege by creating a dedicated service account (`var.service_account_name`) for the application's operational needs. Terraform automatically assigns the following IAM roles to this service account on the appropriate resources:
+
+*   `roles/bigquery.jobUser` (Project-level): Allows the service account to create and run BigQuery jobs (i.e., execute queries) within the project.
+*   `roles/bigquery.dataViewer` (on the Billing Dataset): Grants read-only access to the billing data tables within the specific BigQuery dataset.
+*   `roles/storage.objectCreator` (on the GCS Bucket): Permits the Cloud Run job to write new objects (the query results) into the designated GCS bucket.
+*   `roles/artifactregistry.writer` (on the Artifact Registry): Allows a user or CI/CD pipeline to push new container images to the repository.
+*   `roles/run.invoker` (on the Cloud Run Job): Enables the Cloud Scheduler to securely trigger the Cloud Run job.
+
+NOTE: The user or service account executing `terraform apply` requires a broader set of permissions to create these resources and assign IAM policies (e.g., `roles/owner` or a custom role with admin permissions for each service).
+
+
+
+== Prerequisites
+
+Before you begin, ensure you have the following:
+
+*   Terraform v1.0+ installed.
+*   Google Cloud SDK installed and authenticated.
+*   A Google Cloud project with the following APIs enabled:
+**  BigQuery API (`bigquery.googleapis.com`)
+**  Artifact Registry API (`artifactregistry.googleapis.com`)
+**  Cloud Run Admin API (`run.googleapis.com`)
+**  Cloud Scheduler API (`cloudscheduler.googleapis.com`)
+**  Cloud Build API (`cloudbuild.googleapis.com`) (for building and pushing images)
+*   A GCP user or service account with sufficient permissions to create the resources (e.g., Project Owner, or a custom role with `bigquery.admin`, `artifactregistry.admin`, `run.admin`, `storage.admin`, `iam.serviceAccountAdmin`).
+
+== Usage
+
+1.  Clone the repository.
+2.  Create a `terraform.tfvars` file to specify your input variables.
+
+*Example `terraform.tfvars`:*
+[source,hcl]
+----
+billing_project_id       = "your-gcp-project-id"
+billing_dataset_name     = "billing_export_dataset"
+app_region               = "europe-west1"
+schedule_job_region      = "europe-west1"
+admin                    = ["user:your-admin-user@example.com"]
+cloud_run_name           = "billing-analyzer-job"
+image_name               = "billing-analyzer-image"
+image_tag                = "latest"
+billing_artifactory_name = "billing-containers-repo"
+service_account_name     = "billing-automation-sa"
+schedule_job_name        = "daily-billing-export-trigger"
+----
+
+3.  Initialize and apply the Terraform configuration.
+[source,sh]
+----
+# Initialize the Terraform workspace
+terraform init
+
+# Plan the changes
+terraform plan -out=tfplan
+
+# Apply the changes
+terraform apply tfplan
+----
+
+== Post-Deployment Steps
+
+After `terraform apply` completes successfully, you must perform the following manual steps.
+
+=== Step 1: Configure Billing Export
+
+1.  Navigate to the *Billing export* page in the Google Cloud Console for your billing account.
+2.  Select the appropriate Cloud Billing account.
+3.  Under the *Standard usage cost* or *Detailed usage cost* tab, click *EDIT SETTINGS*.
+4.  From the *Projects* dropdown, select the project specified in `var.billing_project_id`.
+5.  From the *Dataset* dropdown, select the dataset created by Terraform (e.g., `my_billing_export`).
+6.  Click *Save*.
+
+Billing data will begin populating the table within a few hours.
+
+=== Step 2: Build and Push the Docker Image
+
+The Cloud Run job requires a Docker image to be present in the created Artifact Registry. The Python script is configured dynamically via environment variables, so no code changes are needed.
+
+1.  **Authenticate Docker with gcloud**:
+[source,sh]
+----
+# Replace "europe-west1" with the value from your var.app_region
+gcloud auth configure-docker europe-west1-docker.pkg.dev
+----
+
+2.  **Get the Artifact Registry repository path**:
+[source,sh]
+----
+export REPO_PATH=$(terraform output -raw artifact_registry_id)
+----
+
+3.  **Build, Tag, and Push the image**:
+[source,sh]
+----
+# Use the image name and tag from your .tfvars file
+export IMAGE_NAME="billing-analyzer-image" # Use the value from var.image_name
+export IMAGE_TAG="latest"                  # Use the value from var.image_tag
+
+docker build -t ${REPO_PATH}/${IMAGE_NAME}:${IMAGE_TAG} ./docker
+docker push ${REPO_PATH}/${IMAGE_NAME}:${IMAGE_TAG}
+----
+
+== Module Breakdown
+
+This project is structured into several Terraform modules, each with a specific responsibility.
+
+=== link:./modules/step0[Step 0: IAM Service Account]
+This foundational module creates a dedicated Google Cloud Service Account. This account acts as the identity for the Cloud Run job and is granted the necessary project-level IAM roles to interact with other services like BigQuery.
+
+=== link:./modules/step1[Step 1: BigQuery Dataset]
+This module provisions the BigQuery dataset that will store the detailed billing export data. It also configures IAM permissions to grant the service account from Step 0 read-only access to this dataset.
+
+=== link:./modules/step2[Step 2: GCS and Artifact Registry]
+This module sets up the auxiliary resources. It creates a GCS bucket to store the output artifacts (e.g., Parquet/CSV files) from the analysis script. It also creates a Docker repository in Artifact Registry to store the container image for the Cloud Run job. The service account is granted write permissions to both.
+
+=== link:./modules/step3[Step 3: Cloud Run Job]
+This module defines the Cloud Run v2 Job. A "Job" is used for tasks that run to completion. It is configured to pull the specified Docker image from Artifact Registry and run it using the service account from Step 0 as its identity. Environment variables (project ID, dataset ID, bucket name) are passed to the container at runtime.
+
+=== link:./modules/step4[Step 4: Cloud Scheduler]
+This final module creates a Cloud Scheduler job to automate the entire process. It is configured to trigger the Cloud Run job's execution endpoint on a defined cron schedule. It authenticates its request using an OAuth token generated from the service account and grants that account the `roles/run.invoker` permission on the Cloud Run job.
+
+== Inputs
+
+[options="header"]
+|===
+| Name | Description | Type | Default | Required
+
+| `billing_project_id`
+| The GCP project ID where the BigQuery dataset will be created to store all billing exports.
+| `string`
+| n/a
+| Yes
+
+| `service_account_name`
+| The name (the part before the '@') for the service account to be created.
+| `string`
+| n/a
+| Yes
+
+| `iam_project_role_list`
+| A list of project-level IAM roles to grant to the service account.
+| `list(string)`
+| `["roles/bigquery.jobUser"]`
+| No
+
+| `billing_dataset_name`
+| The ID (name) of the BigQuery dataset to store the billing export data.
+| `string`
+| n/a
+| Yes
+
+| `dataset_location`
+| The geographic location where the dataset will reside. Must be a supported multi-regional location like 'US' or 'EU'.
+| `string`
+| `EU`
+| No
+
+| `gcs_prefix`
+| Prefix for the GCS bucket name.
+| `string`
+| `billing_export`
+| No
+
+| `billing_artifactory_name`
+| The name for the Artifact Registry repository.
+| `string`
+| n/a
+| Yes
+
+| `app_region`
+| The geographic region for regional resources like Artifact Registry and Cloud Run.
+| `string`
+| n/a
+| Yes
+
+| `cloud_run_name`
+| The name for the Cloud Run job.
+| `string`
+| n/a
+| Yes
+
+| `image_name`
+| The name of the Docker image in Artifact Registry.
+| `string`
+| n/a
+| Yes
+
+| `image_tag`
+| The tag of the Docker image to be deployed (e.g., 'latest', 'v1.0.0').
+| `string`
+| n/a
+| Yes
+
+| `schedule_job_name`
+| The name for the Cloud Scheduler job.
+| `string`
+| n/a
+| Yes
+
+| `schedule_job_region`
+| The geographic region where the Cloud Scheduler job will be created.
+| `string`
+| n/a
+| Yes
+
+| `schedule`
+| The cron-style schedule for the Cloud Scheduler job (e.g., '10 0 * * *').
+| `string`
+| `10 0 * * 1-5`
+| No
+
+| `time_zone`
+| The IANA time zone name for the schedule (e.g., "America/New_York", "Europe/Berlin").
+| `string`
+| `Europe/Berlin`
+| No
+
+| `admin`
+| A list of IAM identities (e.g., `user:jane.doe@example.com`) to be granted admin access. Note: This variable is defined but not currently used in the module configurations.
+| `list(string)`
+| n/a
+| Yes
+|===
+
+== Outputs
+
+[options="header"]
+|===
+| Name | Description
+| `gcs_bucket_name` | The name of the created GCS bucket.
+| `artifact_registry_id` | The full ID of the Docker Artifact Registry repository.
+|===
